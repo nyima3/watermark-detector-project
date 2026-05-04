@@ -1,0 +1,331 @@
+// ============================================================
+//  WaterDetector Pro  |  app.js
+//  Frontend logic: upload, API call, result rendering, canvas overlay
+// ============================================================
+
+const dropZone     = document.getElementById('dropZone');
+const fileInput    = document.getElementById('fileInput');
+const uploadIdle   = document.getElementById('uploadIdle');
+const uploadPreview= document.getElementById('uploadPreview');
+const previewImg   = document.getElementById('previewImg');
+const overlayCanvas= document.getElementById('overlayCanvas');
+const clearBtn     = document.getElementById('clearBtn');
+const analyzeBtn   = document.getElementById('analyzeBtn');
+const analyzeBtnText = document.getElementById('analyzeBtnText');
+const statusDot    = document.getElementById('statusDot');
+const statusMsg    = document.getElementById('statusMsg');
+const resultsSection = document.getElementById('resultsSection');
+const ctx          = overlayCanvas.getContext('2d');
+
+let imageBase64 = null;
+let imageMime   = 'image/jpeg';
+let lastResult  = null;
+
+// ── Detection type metadata ──────────────────────────────────
+const TYPE_META = {
+  watermark:      { icon: '◉', color: '#0FF4C6', label: 'Watermark' },
+  text_watermark: { icon: '⊡', color: '#5EC8E5', label: 'Text Watermark' },
+  logo:           { icon: '◈', color: '#7B61FF', label: 'Brand Logo' },
+  copyright_mark: { icon: '©', color: '#FFB830', label: 'Copyright Mark' },
+  none:           { icon: '✓', color: '#4CAF8A', label: 'Clean' },
+};
+
+// ── Helpers ──────────────────────────────────────────────────
+function setStatus(msg, type = 'idle') {
+  statusMsg.textContent = msg;
+  statusDot.className = 'status-dot ' + (
+    type === 'loading' ? 'loading' :
+    type === 'ok'      ? 'ok' :
+    type === 'error'   ? 'error' : ''
+  );
+}
+
+function resetUI() {
+  imageBase64 = null;
+  previewImg.src = '';
+  uploadPreview.style.display = 'none';
+  uploadIdle.style.display = 'block';
+  dropZone.classList.remove('has-image', 'drag-over');
+  analyzeBtn.disabled = true;
+  resultsSection.style.display = 'none';
+  ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+  setStatus('Waiting for image upload…');
+  fileInput.value = '';
+}
+
+// ── File loading ─────────────────────────────────────────────
+function loadFile(file) {
+  if (!file || !file.type.startsWith('image/')) {
+    setStatus('Please upload a valid image file.', 'error');
+    return;
+  }
+  imageMime = file.type || 'image/jpeg';
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    imageBase64 = e.target.result.split(',')[1];
+    previewImg.src = e.target.result;
+    uploadIdle.style.display = 'none';
+    uploadPreview.style.display = 'flex';
+    dropZone.classList.add('has-image');
+    analyzeBtn.disabled = false;
+    resultsSection.style.display = 'none';
+    ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    setStatus('Image ready — click Analyze to detect watermarks & logos.', 'ok');
+  };
+  reader.readAsDataURL(file);
+}
+
+// ── Events ───────────────────────────────────────────────────
+dropZone.addEventListener('click', (e) => {
+  if (e.target.closest('#clearBtn') || e.target.closest('#overlayCanvas')) return;
+  if (!dropZone.classList.contains('has-image')) fileInput.click();
+});
+
+fileInput.addEventListener('change', () => { if (fileInput.files[0]) loadFile(fileInput.files[0]); });
+
+dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+dropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropZone.classList.remove('drag-over');
+  const file = e.dataTransfer.files[0];
+  if (file) loadFile(file);
+});
+
+clearBtn.addEventListener('click', (e) => { e.stopPropagation(); resetUI(); });
+analyzeBtn.addEventListener('click', runAnalysis);
+
+// ── Prompt ───────────────────────────────────────────────────
+const SYSTEM_PROMPT = `You are an expert computer vision model specializing in watermark and brand logo detection.
+Your task: Carefully analyze the given image and detect all watermarks, brand logos, copyright symbols, or any visual identifiers embedded in it.
+
+Respond ONLY with a raw JSON object (no markdown, no code fences, no explanation). Use this exact schema:
+
+{
+  "detections": [
+    {
+      "type": "watermark" | "text_watermark" | "logo" | "copyright_mark" | "none",
+      "label": "Short descriptive name (e.g. 'Getty Images Watermark', 'Nike Logo', 'Clean Image')",
+      "confidence": <integer 0-100>,
+      "location": "top-left" | "top-right" | "bottom-left" | "bottom-right" | "center" | "full-image" | "multiple" | "not-applicable",
+      "description": "1-2 sentence description of the detected element, its appearance, transparency, style, and position.",
+      "bbox": { "x": <0.0-1.0>, "y": <0.0-1.0>, "w": <0.0-1.0>, "h": <0.0-1.0> }
+    }
+  ],
+  "summary": "2-3 sentence overall analysis of the image's watermark and logo situation, including any notable characteristics.",
+  "has_watermark": <boolean>,
+  "has_logo": <boolean>,
+  "total_detections": <integer>,
+  "image_type": "photograph" | "screenshot" | "artwork" | "document" | "illustration" | "product" | "other",
+  "tags": ["up to 8 short descriptive tags, e.g.: 'semi-transparent', 'diagonal placement', 'repeating pattern', 'brand identity', 'subtle overlay', 'corner badge', 'high confidence', 'multiple marks'"]
+}
+
+Rules:
+- If nothing is detected, return a single detection with type "none" and confidence 95+.
+- bbox values are fractions of image dimensions (0.0 to 1.0).
+- For full-image watermarks, use bbox: { "x": 0.05, "y": 0.05, "w": 0.9, "h": 0.9 }.
+- Be precise with confidence scores based on visual evidence.
+- Return ONLY the JSON, nothing else.`;
+
+// ── Main analysis ────────────────────────────────────────────
+async function runAnalysis() {
+  if (!imageBase64) return;
+
+  analyzeBtn.disabled = true;
+  analyzeBtnText.textContent = 'Analyzing…';
+  resultsSection.style.display = 'none';
+  setStatus('Sending image to Claude Vision API…', 'loading');
+
+  try {
+    const response = await fetch('/api/detect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64, imageMime }),
+    });
+
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({ error: 'Unknown server error' }));
+      throw new Error(err.error || `Server error ${response.status}`);
+    }
+
+    const data = await response.json();
+    lastResult = data;
+    renderResults(data);
+    const n = data.total_detections || 0;
+    setStatus(`Analysis complete — ${n} detection${n !== 1 ? 's' : ''} found.`, 'ok');
+
+  } catch (err) {
+    console.error('Analysis error:', err);
+    setStatus('Error: ' + (err.message || 'Analysis failed. Check your API key.'), 'error');
+  } finally {
+    analyzeBtn.disabled = false;
+    analyzeBtnText.textContent = 'Analyze Image';
+  }
+}
+
+// ── Render Results ────────────────────────────────────────────
+function renderResults(data) {
+  const { detections = [], summary, has_watermark, has_logo, total_detections, image_type, tags = [] } = data;
+
+  // Pills
+  const pillsEl = document.getElementById('resultPills');
+  const pills = [];
+  if (has_watermark) pills.push(`<span class="pill pill-watermark">◉ Watermark Detected</span>`);
+  if (has_logo)      pills.push(`<span class="pill pill-logo">◈ Logo Detected</span>`);
+  if (!has_watermark && !has_logo) pills.push(`<span class="pill pill-clean">✓ Clean Image</span>`);
+  pillsEl.innerHTML = pills.join('');
+
+  // Verdict grid
+  const verdictGrid = document.getElementById('verdictGrid');
+  verdictGrid.innerHTML = `
+    <div class="verdict-card">
+      <div class="verdict-val" style="color:${has_watermark ? '#0FF4C6' : '#5A6B7A'}">${has_watermark ? 'YES' : 'NO'}</div>
+      <div class="verdict-lbl">Watermark</div>
+    </div>
+    <div class="verdict-card">
+      <div class="verdict-val" style="color:${has_logo ? '#7B61FF' : '#5A6B7A'}">${has_logo ? 'YES' : 'NO'}</div>
+      <div class="verdict-lbl">Logo</div>
+    </div>
+    <div class="verdict-card">
+      <div class="verdict-val" style="color:#E8EDF2">${total_detections}</div>
+      <div class="verdict-lbl">Detections</div>
+    </div>
+    <div class="verdict-card">
+      <div class="verdict-val" style="font-size:15px; padding-top:6px; color:#8A9BAA; text-transform:capitalize">${image_type || '—'}</div>
+      <div class="verdict-lbl">Image Type</div>
+    </div>
+  `;
+
+  // Detection cards
+  const listEl = document.getElementById('detectionsList');
+  listEl.innerHTML = detections.map((d, i) => {
+    const meta  = TYPE_META[d.type] || TYPE_META['none'];
+    const conf  = Math.min(100, Math.max(0, d.confidence || 0));
+    const typeClass = 'type-' + (d.type || 'none');
+    return `
+    <div class="det-card ${typeClass}" data-idx="${i}">
+      <div class="det-icon-wrap">${meta.icon}</div>
+      <div class="det-body">
+        <div class="det-type-label">${(d.type || 'none').replace(/_/g, ' ')}</div>
+        <div class="det-name">${d.label || 'Unknown'}</div>
+        <div class="det-desc">${d.description || ''}</div>
+        ${d.location && d.location !== 'not-applicable'
+          ? `<div class="det-location">📍 ${d.location}</div>`
+          : ''}
+      </div>
+      <div class="det-score">
+        <div class="score-val" style="color:${meta.color}">${conf}%</div>
+        <div class="score-label">confidence</div>
+        <div class="score-bar"><div class="score-fill" style="width:${conf}%"></div></div>
+      </div>
+    </div>`;
+  }).join('');
+
+  // Analysis
+  document.getElementById('analysisBody').textContent = summary || 'No analysis available.';
+
+  // Tags
+  const tagCloud = document.getElementById('tagCloud');
+  tagCloud.innerHTML = tags.map(t => `<span class="tag">${t}</span>`).join('');
+
+  resultsSection.style.display = 'block';
+
+  // Draw overlays after image fully renders
+  previewImg.onload = () => drawOverlays(detections);
+  if (previewImg.complete) drawOverlays(detections);
+}
+
+// ── Canvas Overlay ────────────────────────────────────────────
+function drawOverlays(detections) {
+  const img = previewImg;
+  const rect = img.getBoundingClientRect();
+  const container = img.parentElement;
+
+  // Match canvas to rendered image size
+  const naturalW = img.naturalWidth;
+  const naturalH = img.naturalHeight;
+  const renderedW = img.offsetWidth;
+  const renderedH = img.offsetHeight;
+
+  // Account for object-fit: contain letterboxing
+  const scale = Math.min(renderedW / naturalW, renderedH / naturalH);
+  const drawW = naturalW * scale;
+  const drawH = naturalH * scale;
+  const offsetX = (renderedW - drawW) / 2;
+  const offsetY = (renderedH - drawH) / 2;
+
+  overlayCanvas.width  = renderedW;
+  overlayCanvas.height = renderedH;
+  ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+
+  detections.forEach((d) => {
+    if (d.type === 'none' || !d.bbox) return;
+    const meta  = TYPE_META[d.type] || TYPE_META['none'];
+    const { x, y, w, h } = d.bbox;
+
+    const bx = offsetX + x * drawW;
+    const by = offsetY + y * drawH;
+    const bw = w * drawW;
+    const bh = h * drawH;
+
+    // Fill
+    ctx.fillStyle = meta.color + '18';
+    ctx.fillRect(bx, by, bw, bh);
+
+    // Border (dashed)
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 3]);
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.setLineDash([]);
+
+    // Corner accents
+    const cs = 10;
+    ctx.lineWidth = 2.5;
+    [[bx, by], [bx + bw, by], [bx, by + bh], [bx + bw, by + bh]].forEach(([cx, cy], i) => {
+      ctx.beginPath();
+      ctx.moveTo(cx + (i % 2 === 0 ? cs : -cs), cy);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx, cy + (i < 2 ? cs : -cs));
+      ctx.stroke();
+    });
+
+    // Label badge
+    const label = d.label || d.type;
+    const conf  = d.confidence || 0;
+    const text  = `${label} · ${conf}%`;
+    ctx.font = 'bold 11px JetBrains Mono, monospace';
+    const tw = ctx.measureText(text).width + 14;
+    const th = 20;
+    const lx = Math.max(0, Math.min(bx, overlayCanvas.width - tw));
+    const ly = by > th + 4 ? by - th - 4 : by + 4;
+
+    ctx.fillStyle = meta.color;
+    roundRect(ctx, lx, ly, tw, th, 4);
+    ctx.fill();
+
+    ctx.fillStyle = '#080B0F';
+    ctx.fillText(text, lx + 7, ly + th - 5);
+  });
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// Redraw overlays on resize
+window.addEventListener('resize', () => {
+  if (lastResult && resultsSection.style.display !== 'none') {
+    setTimeout(() => drawOverlays(lastResult.detections || []), 100);
+  }
+});

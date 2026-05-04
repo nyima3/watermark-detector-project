@@ -1,0 +1,118 @@
+// ============================================================
+//  api/detect.js  —  Vercel Serverless Function
+//  Uses Google Gemini Vision API (FREE — no credit card needed)
+//  Get your free key at: https://aistudio.google.com/apikey
+//  Deploy: vercel.com (free tier) | set GEMINI_API_KEY env var
+// ============================================================
+
+export const config = { api: { bodyParser: { sizeLimit: '12mb' } } };
+
+const PROMPT = `You are an expert computer vision model specializing in watermark and brand logo detection.
+Carefully analyze this image and detect all watermarks, brand logos, copyright symbols, or any visual identifiers.
+
+Respond ONLY with a raw JSON object (no markdown, no code fences, no explanation). Use this exact schema:
+
+{
+  "detections": [
+    {
+      "type": "watermark" | "text_watermark" | "logo" | "copyright_mark" | "none",
+      "label": "Short descriptive name (e.g. 'Getty Images Watermark', 'Nike Logo', 'Clean Image')",
+      "confidence": <integer 0-100>,
+      "location": "top-left" | "top-right" | "bottom-left" | "bottom-right" | "center" | "full-image" | "multiple" | "not-applicable",
+      "description": "1-2 sentence description of the detected element, its appearance, transparency, style, and position.",
+      "bbox": { "x": <0.0-1.0>, "y": <0.0-1.0>, "w": <0.0-1.0>, "h": <0.0-1.0> }
+    }
+  ],
+  "summary": "2-3 sentence overall analysis of the image's watermark and logo situation.",
+  "has_watermark": <boolean>,
+  "has_logo": <boolean>,
+  "total_detections": <integer>,
+  "image_type": "photograph" | "screenshot" | "artwork" | "document" | "illustration" | "product" | "other",
+  "tags": ["up to 8 short descriptive tags"]
+}
+
+Rules:
+- If nothing is detected, return a single detection with type "none" and confidence 95+.
+- bbox values are fractions of image dimensions (0.0 to 1.0).
+- For full-image watermarks use bbox: { "x": 0.05, "y": 0.05, "w": 0.9, "h": 0.9 }.
+- Return ONLY the JSON, nothing else.`;
+
+export default async function handler(req, res) {
+  // CORS
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.status(200).end();
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(500).json({
+      error: 'GEMINI_API_KEY environment variable not set. Get a free key at https://aistudio.google.com/apikey',
+    });
+  }
+
+  const { imageBase64, imageMime } = req.body;
+  if (!imageBase64 || !imageMime) {
+    return res.status(400).json({ error: 'Missing imageBase64 or imageMime in request body.' });
+  }
+
+  try {
+    // Gemini 2.0 Flash — free tier, vision capable, 1500 req/day
+    const geminiRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { inline_data: { mime_type: imageMime, data: imageBase64 } },
+                { text: PROMPT },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 1200,
+          },
+        }),
+      }
+    );
+
+    if (!geminiRes.ok) {
+      const errData = await geminiRes.json().catch(() => ({}));
+      return res.status(geminiRes.status).json({
+        error: errData?.error?.message || `Gemini API error ${geminiRes.status}`,
+      });
+    }
+
+    const geminiData = await geminiRes.json();
+
+    const rawText =
+      geminiData?.candidates?.[0]?.content?.parts
+        ?.filter((p) => p.text)
+        ?.map((p) => p.text)
+        ?.join('') || '';
+
+    if (!rawText) {
+      return res.status(500).json({ error: 'Empty response from Gemini. Please try again.' });
+    }
+
+    const cleaned = rawText.replace(/```json|```/gi, '').trim();
+
+    let parsed;
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch {
+      console.error('JSON parse failed. Raw output:', cleaned);
+      return res.status(500).json({ error: 'Model returned invalid JSON. Please try again.' });
+    }
+
+    return res.status(200).json(parsed);
+  } catch (err) {
+    console.error('Handler error:', err);
+    return res.status(500).json({ error: err.message || 'Internal server error' });
+  }
+}

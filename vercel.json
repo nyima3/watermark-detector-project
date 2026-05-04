@@ -1,0 +1,151 @@
+# WaterDetector Pro
+### 3rd Year Annual Computer Vision Project
+
+An AI-powered web application that detects watermarks, brand logos, copyright marks, and visual identifiers in uploaded images — using Claude's Vision API as the detection backbone, with bounding box visualization, confidence scoring, and spatial localization.
+
+---
+
+## Live Demo Architecture
+
+```
+User → Browser (HTML/CSS/JS)
+          │
+          ▼ POST /api/detect (base64 image)
+    Vercel Serverless Function (api/detect.js)
+          │
+          ▼ Claude Vision API (claude-sonnet-4)
+    Structured JSON response
+          │
+          ▼ Canvas overlay + results UI
+```
+
+---
+
+## Features
+
+- **Multi-class detection**: Watermarks, text watermarks, brand logos, copyright marks
+- **Confidence scoring**: 0–100% per detection
+- **Bounding box overlay**: Visual boxes drawn over detected regions on the image
+- **Spatial localization**: Identifies corner/center/full-image placement
+- **Image type classification**: Photograph, screenshot, artwork, document, etc.
+- **Descriptive analysis**: AI-generated summary of detected elements
+- **Drag & drop upload**: Supports PNG, JPG, WEBP, GIF up to 10MB
+
+---
+
+## Free Deployment on Vercel (5 minutes)
+
+### Step 1 — Get a Free Gemini API Key (no credit card needed)
+1. Go to [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
+2. Sign in with any Google account
+3. Click **"Create API Key"** → Copy it
+
+That's it — no billing setup, no credit card, free forever up to 1,500 requests/day.
+
+### Step 2 — Push to GitHub
+```bash
+git init
+git add .
+git commit -m "Initial commit: WaterDetector Pro"
+git remote add origin https://github.com/YOUR_USERNAME/waterdetector-pro.git
+git push -u origin main
+```
+
+### Step 3 — Deploy to Vercel
+1. Go to [vercel.com](https://vercel.com) → Sign up free with GitHub
+2. Click **"Add New Project"** → Import your GitHub repo
+3. In **Environment Variables**, add:
+   ```
+   GEMINI_API_KEY = AIza-your-key-here
+   ```
+4. Click **Deploy** → Done! 🎉
+
+Your app is now live at `https://your-project.vercel.app`
+
+### Free Tier Limits
+| Service | Free Allowance |
+|---------|---------------|
+| Vercel  | 100GB bandwidth/month, unlimited deployments |
+| Google Gemini API | 1,500 requests/day, forever free, no card needed |
+
+---
+
+## Local Development
+
+```bash
+# Install Vercel CLI
+npm install -g vercel
+
+# Create local env file
+echo "ANTHROPIC_API_KEY=sk-ant-your-key-here" > .env.local
+
+# Run dev server (auto-handles API routes)
+vercel dev
+# → Visit http://localhost:3000
+```
+
+---
+
+## Project Structure
+
+```
+watermark-detector/
+├── public/
+│   ├── index.html      # Main UI
+│   ├── style.css       # Styling (dark theme, animations)
+│   └── app.js          # Frontend logic, canvas overlay, API calls
+├── api/
+│   └── detect.js       # Vercel serverless function → Anthropic API
+├── vercel.json         # Deployment config
+├── package.json
+└── README.md
+```
+
+---
+
+## Technical Details for Report
+
+### Detection Pipeline
+1. **Image ingestion**: User uploads image → FileReader API converts to base64
+2. **API proxy**: Frontend sends base64 to `/api/detect` (serverless function)
+3. **Vision model**: Claude Sonnet 4 processes image with a structured prompt engineering approach
+4. **Structured output**: Model returns JSON with detection array, bounding boxes, confidence scores
+5. **Visualization**: Canvas API draws color-coded bounding boxes with corner accents and labels
+
+### Prompt Engineering Strategy
+The system prompt uses:
+- **Role definition**: "Expert computer vision model specializing in..."
+- **Strict JSON schema**: Forces structured output for reliable parsing
+- **Detection taxonomy**: Enumerated types (watermark, text_watermark, logo, copyright_mark, none)
+- **Spatial constraints**: Normalized bbox coordinates (0.0–1.0)
+- **Fallback handling**: Explicit instructions for clean images
+
+### Detection Classes
+| Class | Description |
+|-------|-------------|
+| `watermark` | Semi-transparent overlay watermarks (e.g., Shutterstock, Getty) |
+| `text_watermark` | Text-based watermarks (e.g., "SAMPLE", "CONFIDENTIAL") |
+| `logo` | Brand logos, trademarks, company identifiers |
+| `copyright_mark` | © ® ™ symbols and copyright text |
+| `none` | No detections found — clean image |
+
+### Evaluation Metrics (for academic report)
+- **Precision** = TP / (TP + FP) per class
+- **Recall** = TP / (TP + FN) per class
+- **F1 Score** = 2 × (Precision × Recall) / (Precision + Recall)
+- **IoU** (bounding box accuracy) = Intersection / Union
+- Build a test set of 50+ images (watermarked + clean) to evaluate
+
+---
+
+## Academic References
+
+1. Zhu, X., et al. (2018). *Watermark detection using deep learning.* IEEE ICASSP.
+2. Wen, B., et al. (2019). *IEGAN: Robust image watermarking using generative adversarial networks.* ACM MM.
+3. Anthropic (2024). *Claude model card.* [anthropic.com/model-card](https://anthropic.com/model-card)
+4. Radford, A., et al. (2021). *Learning transferable visual models from natural language supervision (CLIP).* ICML.
+
+---
+
+## License
+MIT — free to use, modify, and deploy.
